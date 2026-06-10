@@ -1,0 +1,896 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Subscription Master 訂閱管理助手</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500;9..40,600;9..40,700;9..40,800&family=Noto+Sans+TC:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #d2dbfc; font-family: 'DM Sans', 'Noto Sans TC', sans-serif; }
+  ::-webkit-scrollbar { display: none; }
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(231,88,88,0.27); }
+    50% { box-shadow: 0 0 0 12px rgba(231,88,88,0); }
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect } = React;
+
+const COLORS = {
+  bg: "#d2dbfc",
+  card: "#9caff0",
+  cardAlt: "#617ad3",
+  border: "#a9baf1",
+  accent: "#6C5CE7",
+  accentGlow: "rgba(108,92,231,0.25)",
+  green: "#0d9c84",
+  greenBg: "rgba(0,214,143,0.12)",
+  yellow: "#e4d61c",
+  yellowBg: "rgba(251, 190, 36, 0.29)",
+  red: "#e75858",
+  redBg: "rgba(228, 45, 45, 0.12)",
+  text: "#ffffff",
+  textSec: "#3e57a8",
+  textDim: "#545B73",
+  white: "#FFFFFF",
+};
+
+const subscriptions = [
+  { name: "Netflix", icon: "🎬", cat: "影音", cost: 390, usage: 42, count: 23, lastCount: 19, status: "green", nextBill: 18, perHour: 2.3, viaStore: false, manageUrl: "https://www.netflix.com/youraccount" },
+  { name: "Spotify", icon: "🎵", cat: "影音", cost: 149, usage: 68, count: 45, lastCount: 41, status: "green", nextBill: 12, perHour: 0.8, viaStore: false, manageUrl: "https://www.spotify.com/account/subscription/" },
+  { name: "KKBOX", icon: "🎶", cat: "影音", cost: 149, usage: 3, count: 2, lastCount: 4, status: "yellow", nextBill: 8, duplicate: "Spotify", viaStore: true, manageUrl: "https://www.kkbox.com/tw/tc/myaccount" },
+  { name: "Notion", icon: "📝", cat: "軟體", cost: 240, usage: 0, count: 0, lastCount: 1, status: "red", nextBill: 1, perHour: null, viaStore: false, manageUrl: "https://www.notion.so/my-account" },
+  { name: "iCloud+", icon: "☁️", cat: "生活", cost: 90, usage: 100, count: 30, lastCount: 30, status: "green", nextBill: 5, perHour: 0.02, viaStore: true, manageUrl: "https://www.icloud.com/" },
+  { name: "YouTube Premium", icon: "▶️", cat: "影音", cost: 199, usage: 55, count: 31, lastCount: 28, status: "green", nextBill: 15, perHour: 1.1, viaStore: true, manageUrl: "https://www.youtube.com/paid_memberships" },
+  { name: "Claude Pro", icon: "🤖", cat: "軟體", cost: 635, usage: 0, count: 0, lastCount: 0, status: "red", nextBill: 1, isTrial: true, trialEnd: "明天", viaStore: false, manageUrl: "https://claude.ai/settings/billing" },
+];
+
+// 偵測扣款時間：依剩餘天數自動推算實際扣款日期（相對於今天）
+function getBillDate(days) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const week = ["日", "一", "二", "三", "四", "五", "六"][d.getDay()];
+  return d.getFullYear() + "/" + mm + "/" + dd + "（週" + week + "）";
+}
+
+// 使用數據分析：每次平均成本 + 與上月趨勢
+function getUsageAnalysis(sub) {
+  const perUse = sub.count > 0 ? Math.round(sub.cost / sub.count) : null;
+  const diff = sub.count - sub.lastCount;
+  return { perUse, diff };
+}
+
+// 偵測目前裝置平台（真實，依瀏覽器 UserAgent）
+function detectPlatform() {
+  const ua = navigator.userAgent || "";
+  if (/iphone|ipad|ipod/i.test(ua)) return { name: "iPhone / iPad", os: "ios" };
+  if (/android/i.test(ua)) return { name: "Android 裝置", os: "android" };
+  return { name: "電腦 / 其他裝置", os: "other" };
+}
+
+// 一鍵管理路由：不論什麼裝置，一律直接跳該 App 自家訂閱管理頁
+function openSubscriptionPage(sub) {
+  const url = (sub && sub.manageUrl) ? sub.manageUrl : "https://apps.apple.com/account/subscriptions";
+  // 先嘗試開新分頁；若被彈窗封鎖（回傳 null）則改用同分頁跳轉，確保一定能導向
+  const w = window.open(url, "_blank", "noopener");
+  if (!w) window.location.href = url;
+}
+
+const catTotals = { "影音": 887, "軟體": 875, "生活": 90 };
+const totalSpend = 1852;
+const savedAmount = 789;
+
+function DonutChart({ animate }) {
+  const data = [
+    { label: "影音", value: 887, color: "#6C5CE7" },
+    { label: "軟體", value: 875, color: "#18d193" },
+    { label: "生活", value: 90, color: "#FBBF24" },
+  ];
+  const total = data.reduce((s, d) => s + d.value, 0);
+  const cx = 100, cy = 100, r = 72, sw = 22;
+  let cumAngle = -90;
+
+  return (
+    <svg viewBox="0 0 200 200" style={{ width: 180, height: 180 }}>
+      <circle cx={cx} cy={cy} r={r} fill="none" stroke={COLORS.border} strokeWidth={sw} />
+      {data.map((d, i) => {
+        const pct = d.value / total;
+        const dashLen = 2 * Math.PI * r * pct;
+        const dashGap = 2 * Math.PI * r * (1 - pct);
+        const rotation = cumAngle;
+        cumAngle += pct * 360;
+        return (
+          <circle
+            key={i}
+            cx={cx} cy={cy} r={r}
+            fill="none"
+            stroke={d.color}
+            strokeWidth={sw}
+            strokeDasharray={dashLen + " " + dashGap}
+            strokeDashoffset={0}
+            strokeLinecap="butt"
+            transform={"rotate(" + rotation + " " + cx + " " + cy + ")"}
+            style={{
+              opacity: animate ? 1 : 0,
+              transition: "opacity 0.6s ease " + (i * 0.2) + "s",
+            }}
+          />
+        );
+      })}
+      <text x={cx} y={cy - 8} textAnchor="middle" fill={COLORS.text} fontSize="22" fontWeight="700" fontFamily="'DM Sans',sans-serif">
+        {"$" + total.toLocaleString()}
+      </text>
+      <text x={cx} y={cy + 14} textAnchor="middle" fill={COLORS.textSec} fontSize="11" fontFamily="'DM Sans',sans-serif">
+        本月總支出
+      </text>
+    </svg>
+  );
+}
+
+function StatusDot({ status, size = 10 }) {
+  const c = status === "green" ? COLORS.green : status === "yellow" ? COLORS.yellow : COLORS.red;
+  return (
+    <span style={{
+      width: size, height: size, borderRadius: "50%", background: c,
+      display: "inline-block", boxShadow: "0 0 8px " + c + "66",
+    }} />
+  );
+}
+
+function Dashboard() {
+  const [animate, setAnimate] = useState(false);
+  useEffect(() => { setTimeout(() => setAnimate(true), 100); }, []);
+
+  const upcoming = [...subscriptions].sort((a, b) => a.nextBill - b.nextBill).slice(0, 4);
+
+  return (
+    <div style={{ padding: "0 20px 100px", animation: "fadeUp 0.5s ease" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 0 20px" }}>
+        <div>
+          <div style={{ fontSize: 13, color: COLORS.textSec, letterSpacing: 1, textTransform: "uppercase", marginBottom: 4 }}>Subscription Master</div>
+          <div style={{ fontSize: 22, fontWeight: 700, color: COLORS.text }}>智慧儀表板</div>
+        </div>
+        <div style={{
+          width: 40, height: 40, borderRadius: 12, background: "linear-gradient(135deg, " + COLORS.accent + ", #a78bfa)",
+          display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18,
+        }}>👤</div>
+      </div>
+
+      <div style={{
+        background: "linear-gradient(135deg, " + COLORS.accent + "22, " + COLORS.green + "15)",
+        border: "1px solid " + COLORS.accent + "44",
+        borderRadius: 16, padding: "16px 20px", marginBottom: 20,
+        display: "flex", alignItems: "center", gap: 14,
+        opacity: animate ? 1 : 0, transform: animate ? "translateY(0)" : "translateY(10px)",
+        transition: "all 0.6s ease 0.1s",
+      }}>
+        <div style={{
+          width: 44, height: 44, borderRadius: 12, background: COLORS.greenBg,
+          display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22,
+        }}>💰</div>
+        <div>
+          <div style={{ fontSize: 12, color: COLORS.textSec, marginBottom: 2 }}>本月已幫您省下</div>
+          <div style={{ fontSize: 26, fontWeight: 800, color: COLORS.green, letterSpacing: -0.5 }}>
+            {"$" + savedAmount} <span style={{ fontSize: 14, fontWeight: 500 }}>元</span>
+          </div>
+        </div>
+        <div style={{ marginLeft: "auto", fontSize: 11, color: COLORS.green, background: COLORS.greenBg, padding: "4px 10px", borderRadius: 20, fontWeight: 600 }}>
+          ↓ 17.7%
+        </div>
+      </div>
+
+      <div style={{
+        background: COLORS.card, borderRadius: 20, padding: 24, marginBottom: 20,
+        border: "1px solid " + COLORS.border,
+        opacity: animate ? 1 : 0, transform: animate ? "translateY(0)" : "translateY(10px)",
+        transition: "all 0.6s ease 0.25s",
+      }}>
+        <div style={{ fontSize: 15, fontWeight: 600, color: COLORS.text, marginBottom: 20 }}>訂閱月支出分佈</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 28 }}>
+          <DonutChart animate={animate} />
+          <div style={{ display: "flex", flexDirection: "column", gap: 14, flex: 1 }}>
+            {[
+              { label: "影音", val: catTotals["影音"], color: "#6C5CE7", pct: "47.9%" },
+              { label: "軟體", val: catTotals["軟體"], color: "#00D68F", pct: "47.2%" },
+              { label: "生活", val: catTotals["生活"], color: "#FBBF24", pct: "4.9%" },
+            ].map((c, i) => (
+              <div key={i} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <div style={{ width: 10, height: 10, borderRadius: 3, background: c.color, flexShrink: 0 }} />
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+                    <span style={{ fontSize: 13, color: COLORS.textSec }}>{c.label}</span>
+                    <span style={{ fontSize: 13, fontWeight: 600, color: COLORS.text }}>{"$" + c.val}</span>
+                  </div>
+                  <div style={{ fontSize: 11, color: COLORS.textDim }}>{c.pct}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div style={{
+        opacity: animate ? 1 : 0, transform: animate ? "translateY(0)" : "translateY(10px)",
+        transition: "all 0.6s ease 0.4s",
+      }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+          <div style={{ fontSize: 15, fontWeight: 600, color: COLORS.text }}>即將扣款</div>
+        </div>
+        {upcoming.map((sub, i) => (
+          <div key={i} style={{
+            background: COLORS.card, borderRadius: 14, padding: "14px 16px", marginBottom: 10,
+            border: "1px solid " + (sub.nextBill <= 2 ? COLORS.red + "44" : COLORS.border),
+            display: "flex", alignItems: "center", gap: 12,
+            animation: "fadeUp 0.4s ease " + (0.5 + i * 0.08) + "s both",
+          }}>
+            <div style={{
+              width: 42, height: 42, borderRadius: 12, background: COLORS.cardAlt,
+              display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20,
+            }}>{sub.icon}</div>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 14, fontWeight: 600, color: COLORS.text }}>{sub.name}</div>
+              <div style={{ fontSize: 12, color: COLORS.textSec }}>{sub.cat}</div>
+            </div>
+            <div style={{ textAlign: "right" }}>
+              <div style={{ fontSize: 15, fontWeight: 700, color: COLORS.text }}>{"$" + sub.cost}</div>
+              <div style={{
+                fontSize: 11, fontWeight: 700, marginTop: 2,
+                color: sub.nextBill <= 2 ? COLORS.red : sub.nextBill <= 5 ? COLORS.yellow : COLORS.textSec,
+              }}>
+                {sub.nextBill <= 0 ? "今天扣款" : "剩 " + sub.nextBill + " 天"}
+              </div>
+              <div style={{ fontSize: 10, color: COLORS.textDim, marginTop: 2 }}>
+                {getBillDate(sub.nextBill).slice(5)}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div style={{
+        marginTop: 16, textAlign: "center", padding: "10px",
+        opacity: animate ? 1 : 0, transition: "opacity 0.8s ease 0.8s",
+      }}>
+        <div style={{
+          display: "inline-flex", alignItems: "center", gap: 6,
+          background: COLORS.cardAlt, borderRadius: 20, padding: "6px 14px",
+          fontSize: 11, color: COLORS.textSec, border: "1px solid " + COLORS.border,
+        }}>
+          <span style={{ color: COLORS.green }}>●</span> 已連結開放銀行 API · 自動同步中
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function HealthCheck({ setAlertSub, setYellowAlertSub, setGreenAlertSub }) {
+  const [animate, setAnimate] = useState(false);
+  const [expandedIdx, setExpandedIdx] = useState(null);
+  useEffect(() => { setTimeout(() => setAnimate(true), 100); }, []);
+
+  const greens = subscriptions.filter(s => s.status === "green");
+  const yellows = subscriptions.filter(s => s.status === "yellow");
+  const reds = subscriptions.filter(s => s.status === "red");
+
+  const ghostCount = reds.length;
+  const ghostCost = reds.reduce((s, r) => s + r.cost, 0);
+
+  const renderItem = (sub, i, group) => {
+    const statusColor = sub.status === "green" ? COLORS.green : sub.status === "yellow" ? COLORS.yellow : COLORS.red;
+    const statusBg = sub.status === "green" ? COLORS.greenBg : sub.status === "yellow" ? COLORS.yellowBg : COLORS.redBg;
+    const globalIdx = group + "-" + i;
+    const isExpanded = expandedIdx === globalIdx;
+    const analysis = getUsageAnalysis(sub);
+
+    return (
+      <div key={globalIdx} style={{
+        background: COLORS.card, borderRadius: 16, marginBottom: 10,
+        border: "1px solid " + (sub.status === "red" ? COLORS.red + "33" : COLORS.border),
+        overflow: "hidden",
+        animation: "fadeUp 0.4s ease " + (0.2 + i * 0.06) + "s both",
+      }}>
+        <div style={{
+          padding: "14px 16px", display: "flex", alignItems: "center", gap: 12,
+          cursor: "pointer",
+        }} onClick={() => {
+          setExpandedIdx(isExpanded ? null : globalIdx);
+        }}>
+          <div style={{
+            width: 44, height: 44, borderRadius: 12, background: statusBg,
+            display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20,
+            border: "1.5px solid " + statusColor + "33",
+          }}>{sub.icon}</div>
+          <div style={{ flex: 1 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ fontSize: 14, fontWeight: 600, color: COLORS.text }}>{sub.name}</span>
+              <StatusDot status={sub.status} size={8} />
+            </div>
+            <div style={{ fontSize: 12, color: COLORS.textSec, marginTop: 2 }}>
+              {sub.status === "green" && ("每小時成本 $" + sub.perHour + " · 剩 " + sub.nextBill + " 天扣款")}
+              {sub.status === "yellow" && ("與 " + (sub.duplicate || "其他服務") + " 功能重複")}
+              {sub.status === "red" && ("本月使用 " + sub.count + " 次 · 剩 " + sub.nextBill + " 天扣款 $" + sub.cost)}
+            </div>
+          </div>
+          <div style={{ textAlign: "right" }}>
+            <div style={{ fontSize: 15, fontWeight: 700, color: COLORS.text }}>{"$" + sub.cost}</div>
+            <div style={{ fontSize: 11, color: COLORS.textSec }}>/月</div>
+          </div>
+        </div>
+
+        {isExpanded && (
+          <div style={{
+            padding: "0 16px 16px", borderTop: "1px solid " + COLORS.border,
+            paddingTop: 14, animation: "fadeUp 0.25s ease",
+          }}>
+            <div style={{ marginBottom: 14 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+                <span style={{ fontSize: 12, color: COLORS.textSec }}>使用頻率</span>
+                <span style={{ fontSize: 12, fontWeight: 600, color: statusColor }}>{sub.usage}%</span>
+              </div>
+              <div style={{ height: 6, borderRadius: 3, background: COLORS.cardAlt }}>
+                <div style={{
+                  height: "100%", borderRadius: 3, background: statusColor,
+                  width: sub.usage + "%", transition: "width 0.6s ease",
+                }} />
+              </div>
+            </div>
+
+            {/* 使用數據分析 + 偵測確切使用次數 */}
+            <div style={{
+              background: COLORS.bg, borderRadius: 12, padding: "12px 14px", marginBottom: 12,
+              border: "1px solid " + COLORS.border,
+            }}>
+              <div style={{ fontSize: 11, color: COLORS.textDim, marginBottom: 10, fontWeight: 600, letterSpacing: 0.5 }}>📊 使用數據分析</div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <div style={{ flex: 1, textAlign: "center" }}>
+                  <div style={{ fontSize: 20, fontWeight: 800, color: COLORS.text }}>{sub.count}</div>
+                  <div style={{ fontSize: 10, color: COLORS.textSec, marginTop: 2 }}>本月使用次數</div>
+                </div>
+                <div style={{ width: 1, background: COLORS.border }} />
+                <div style={{ flex: 1, textAlign: "center" }}>
+                  <div style={{ fontSize: 20, fontWeight: 800, color: COLORS.text }}>
+                    {analysis.perUse !== null ? "$" + analysis.perUse : "—"}
+                  </div>
+                  <div style={{ fontSize: 10, color: COLORS.textSec, marginTop: 2 }}>每次平均成本</div>
+                </div>
+                <div style={{ width: 1, background: COLORS.border }} />
+                <div style={{ flex: 1, textAlign: "center" }}>
+                  <div style={{
+                    fontSize: 20, fontWeight: 800,
+                    color: analysis.diff > 0 ? COLORS.green : analysis.diff < 0 ? COLORS.red : COLORS.textSec,
+                  }}>
+                    {analysis.diff > 0 ? "↑" + analysis.diff : analysis.diff < 0 ? "↓" + Math.abs(analysis.diff) : "—"}
+                  </div>
+                  <div style={{ fontSize: 10, color: COLORS.textSec, marginTop: 2 }}>較上月</div>
+                </div>
+              </div>
+            </div>
+
+            {/* 偵測扣款時間 */}
+            <div style={{
+              display: "flex", justifyContent: "space-between", alignItems: "center",
+              background: COLORS.bg, borderRadius: 10, padding: "10px 14px", marginBottom: 12,
+              border: "1px solid " + COLORS.border,
+            }}>
+              <span style={{ fontSize: 12, color: COLORS.textSec }}>⏰ 偵測扣款時間</span>
+              <span style={{ fontSize: 12, fontWeight: 600, color: COLORS.text }}>
+                {getBillDate(sub.nextBill)}・剩 {sub.nextBill} 天
+              </span>
+            </div>
+
+            {sub.status === "green" && (
+              <div style={{
+                background: COLORS.greenBg, borderRadius: 10, padding: "10px 14px",
+                fontSize: 12, color: COLORS.green, marginBottom: 12, lineHeight: 1.5,
+              }}>
+                {"✅ 此服務 CP 值高，每次成本僅 $" + (analysis.perUse !== null ? analysis.perUse : sub.perHour) + "，建議持續使用。可點下方調整方案或共享。"}
+              </div>
+            )}
+
+            {sub.status === "yellow" && (
+              <div style={{
+                background: COLORS.yellowBg, borderRadius: 10, padding: "10px 14px",
+                fontSize: 12, color: COLORS.yellow, marginBottom: 12, lineHeight: 1.5,
+              }}>
+                {"⚠️ 偵測到您同時訂閱了 " + sub.name + " 與 " + sub.duplicate + "，功能高度重疊。建議保留其一，每月可省 $" + sub.cost + " 元。"}
+              </div>
+            )}
+
+            {sub.status === "red" && (
+              <div style={{
+                background: COLORS.redBg, borderRadius: 10, padding: "10px 14px",
+                fontSize: 12, color: COLORS.red, marginBottom: 12, lineHeight: 1.5,
+              }}>
+                {"👻 幽靈訂閱警告！此服務本月使用次數為 " + sub.count + " 次，但即將扣款 $" + sub.cost + " 元。"}
+              </div>
+            )}
+
+            <button onClick={(e) => {
+              e.stopPropagation();
+              if (sub.status === "red") setAlertSub(sub);
+              else if (sub.status === "yellow") setYellowAlertSub(sub);
+              else setGreenAlertSub(sub);
+            }} style={{
+              width: "100%", padding: "11px 0", borderRadius: 10, border: "none",
+              background: "linear-gradient(135deg, " + statusColor + ", " + statusColor + "CC)",
+              color: COLORS.white,
+              fontSize: 13, fontWeight: 600, cursor: "pointer",
+              transition: "transform 0.15s ease",
+            }}>
+              {sub.status === "green" ? "一鍵管理方案 →" : "一鍵管理 →"}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div style={{ padding: "0 20px 100px", animation: "fadeUp 0.5s ease" }}>
+      <div style={{ padding: "16px 0 20px" }}>
+        <div style={{ fontSize: 13, color: COLORS.textSec, letterSpacing: 1, textTransform: "uppercase", marginBottom: 4 }}>Health Check</div>
+        <div style={{ fontSize: 22, fontWeight: 700, color: COLORS.text }}>CP 值健康檢查</div>
+      </div>
+
+      {ghostCount > 0 && (
+        <div style={{
+          background: "linear-gradient(135deg, " + COLORS.red + "18, " + COLORS.red + "08)",
+          border: "1px solid " + COLORS.red + "33", borderRadius: 16, padding: "16px 20px", marginBottom: 20,
+          display: "flex", alignItems: "center", gap: 14,
+          opacity: animate ? 1 : 0, transform: animate ? "translateY(0)" : "translateY(10px)",
+          transition: "all 0.5s ease 0.1s",
+        }}>
+          <div style={{ fontSize: 32 }}>👻</div>
+          <div>
+            <div style={{ fontSize: 14, fontWeight: 700, color: COLORS.red }}>{"發現 " + ghostCount + " 個幽靈訂閱"}</div>
+            <div style={{ fontSize: 12, color: COLORS.textSec, marginTop: 2 }}>
+              {"每月浪費 $" + ghostCost + " 元在未使用的服務上"}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div style={{
+        display: "flex", alignItems: "center", gap: 8, marginBottom: 18,
+        opacity: animate ? 1 : 0, transition: "opacity 0.5s ease 0.2s",
+      }}>
+        <div style={{
+          background: "linear-gradient(135deg, " + COLORS.accent + ", #a78bfa)",
+          borderRadius: 6, padding: "3px 8px", fontSize: 10, fontWeight: 700, color: COLORS.white,
+          letterSpacing: 0.5,
+        }}>AI</div>
+        <span style={{ fontSize: 12, color: COLORS.textSec }}>根據過去 30 天使用數據分析</span>
+      </div>
+
+      {reds.length > 0 && (
+        <div style={{ marginBottom: 8 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: COLORS.red, marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
+            🔴 低 CP 值 · 建議取消
+          </div>
+          {reds.map((s, i) => renderItem(s, i, "red"))}
+        </div>
+      )}
+
+      {yellows.length > 0 && (
+        <div style={{ marginBottom: 8, marginTop: 16 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: COLORS.yellow, marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
+            🟡 重複訂閱 · 建議整合
+          </div>
+          {yellows.map((s, i) => renderItem(s, i, "yellow"))}
+        </div>
+      )}
+
+      {greens.length > 0 && (
+        <div style={{ marginBottom: 8, marginTop: 16 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: COLORS.green, marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
+            🟢 高 CP 值 · 持續使用
+          </div>
+          {greens.map((s, i) => renderItem(s, i, "green"))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SmartAlert({ sub, onClose }) {
+  const [step, setStep] = useState(0);
+  useEffect(() => { setTimeout(() => setStep(1), 50); }, []);
+  if (!sub) return null;
+  const isTrial = sub.isTrial;
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, zIndex: 100,
+      background: step === 1 ? "rgba(0,0,0,0.75)" : "rgba(0,0,0,0)",
+      backdropFilter: step === 1 ? "blur(8px)" : "none",
+      transition: "all 0.4s ease",
+      display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center",
+      padding: 24,
+    }}>
+      <div style={{
+        width: "100%", maxWidth: 340, borderRadius: 24,
+        background: "linear-gradient(180deg, " + COLORS.red + "18 0%, " + COLORS.card + " 40%)",
+        border: "1px solid " + COLORS.red + "44",
+        padding: 28,
+        opacity: step === 1 ? 1 : 0,
+        transform: step === 1 ? "scale(1) translateY(0)" : "scale(0.92) translateY(20px)",
+        transition: "all 0.45s cubic-bezier(0.34,1.56,0.64,1)",
+        boxShadow: "0 24px 64px rgba(0,0,0,0.5), 0 0 0 1px " + COLORS.red + "22",
+      }}>
+        <div style={{ textAlign: "center", marginBottom: 20 }}>
+          <div style={{
+            width: 72, height: 72, borderRadius: "50%", margin: "0 auto",
+            background: COLORS.redBg, display: "flex", alignItems: "center", justifyContent: "center",
+            fontSize: 36, animation: "pulse 2s ease infinite",
+            border: "2px solid " + COLORS.red + "44",
+          }}>{isTrial ? "⚠️" : "👻"}</div>
+        </div>
+
+        <div style={{ textAlign: "center", marginBottom: 6 }}>
+          <div style={{
+            display: "inline-block", background: COLORS.redBg, borderRadius: 6,
+            padding: "3px 10px", fontSize: 11, fontWeight: 700, color: COLORS.red,
+            letterSpacing: 1, textTransform: "uppercase", marginBottom: 10,
+          }}>{isTrial ? "試用期即將結束" : "幽靈訂閱預警"}</div>
+        </div>
+        <div style={{ fontSize: 20, fontWeight: 700, color: COLORS.text, textAlign: "center", marginBottom: 6 }}>
+          {sub.name + (isTrial ? " 免費試用到期提醒" : " 訂閱預警")}
+        </div>
+        <div style={{ fontSize: 13, color: COLORS.textSec, textAlign: "center", marginBottom: 24, lineHeight: 1.6 }}>
+          {isTrial ? (
+            <span>您的 <span style={{ color: COLORS.text, fontWeight: 600 }}>7 天免費試用</span> 即將結束，若不取消將於 <span style={{ color: COLORS.red, fontWeight: 700 }}>{"明天扣款 $" + sub.cost + " 元"}</span>。</span>
+          ) : (
+            <span>您的 {sub.name} 訂閱本月<span style={{ color: COLORS.red, fontWeight: 700 }}>{"僅使用 " + sub.count + " 次"}</span>，即將於 <span style={{ color: COLORS.red, fontWeight: 700 }}>{"剩 " + sub.nextBill + " 天後扣款 $" + sub.cost + " 元"}</span>。</span>
+          )}
+        </div>
+
+        <div style={{
+          background: COLORS.bg, borderRadius: 14, padding: "14px 18px", marginBottom: 20,
+          border: "1px solid " + COLORS.border,
+        }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={{ fontSize: 13, color: COLORS.textSec }}>{isTrial ? "本週開啟次數" : "本月使用次數"}</span>
+            <span style={{ fontSize: 22, fontWeight: 800, color: COLORS.red }}>{sub.count + " 次"}</span>
+          </div>
+          <div style={{ marginTop: 8, height: 4, borderRadius: 2, background: COLORS.cardAlt }}>
+            <div style={{ height: "100%", borderRadius: 2, background: COLORS.red, width: sub.usage + "%" }} />
+          </div>
+          <div style={{ fontSize: 11, color: COLORS.textDim, marginTop: 6 }}>
+            {isTrial ? "您在試用期間完全沒有使用此服務" : (sub.count === 0 ? "此服務已閒置整個月，建議取消以節省費用" : "使用次數偏低，建議評估是否續訂")}
+          </div>
+        </div>
+
+        <div style={{
+          background: COLORS.bg, borderRadius: 14, padding: "16px 18px", marginBottom: 24,
+          border: "1px solid " + COLORS.border, textAlign: "center",
+        }}>
+          <div style={{ fontSize: 11, color: COLORS.textDim, marginBottom: 6 }}>距離扣款剩餘</div>
+          <div style={{ display: "flex", alignItems: "baseline", justifyContent: "center", gap: 6, marginBottom: 6 }}>
+            <span style={{ fontSize: 44, fontWeight: 800, color: COLORS.red, fontFamily: "'DM Sans', monospace", lineHeight: 1 }}>
+              {sub.nextBill}
+            </span>
+            <span style={{ fontSize: 18, fontWeight: 600, color: COLORS.red }}>天</span>
+          </div>
+          <div style={{ fontSize: 12, color: COLORS.textSec }}>
+            {"扣款日：" + getBillDate(sub.nextBill)}
+          </div>
+        </div>
+
+        <button style={{
+          width: "100%", padding: "14px 0", borderRadius: 14, border: "none",
+          background: "linear-gradient(135deg, " + COLORS.red + ", #e74c3c)",
+          color: COLORS.white, fontSize: 15, fontWeight: 700, cursor: "pointer",
+          marginBottom: 10, boxShadow: "0 4px 20px " + COLORS.red + "44",
+        }} onClick={() => { openSubscriptionPage(sub); onClose(); }}>
+          幫我取消訂閱 →
+        </button>
+        <button style={{
+          width: "100%", padding: "12px 0", borderRadius: 14,
+          border: "1px solid " + COLORS.border, background: "transparent",
+          color: COLORS.textSec, fontSize: 13, fontWeight: 500, cursor: "pointer",
+        }} onClick={onClose}>
+          稍後提醒我
+        </button>
+        <div style={{ marginTop: 16, textAlign: "center", fontSize: 11, color: COLORS.textDim, lineHeight: 1.5 }}>
+          {"點擊「幫我取消」將跳轉至 App Store / Google Play 訂閱管理頁面"}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GreenAlert({ sub, onClose }) {
+  const [step, setStep] = useState(0);
+  useEffect(() => { setTimeout(() => setStep(1), 50); }, []);
+  if (!sub) return null;
+  const perUse = sub.count > 0 ? Math.round(sub.cost / sub.count) : null;
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, zIndex: 100,
+      background: step === 1 ? "rgba(0,0,0,0.75)" : "rgba(0,0,0,0)",
+      backdropFilter: step === 1 ? "blur(8px)" : "none",
+      transition: "all 0.4s ease",
+      display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center",
+      padding: 24,
+    }}>
+      <div style={{
+        width: "100%", maxWidth: 340, borderRadius: 24,
+        background: "linear-gradient(180deg, " + COLORS.green + "18 0%, " + COLORS.card + " 40%)",
+        border: "1px solid " + COLORS.green + "44",
+        padding: 28,
+        opacity: step === 1 ? 1 : 0,
+        transform: step === 1 ? "scale(1) translateY(0)" : "scale(0.92) translateY(20px)",
+        transition: "all 0.45s cubic-bezier(0.34,1.56,0.64,1)",
+        boxShadow: "0 24px 64px rgba(0,0,0,0.5), 0 0 0 1px " + COLORS.green + "22",
+      }}>
+        <div style={{ textAlign: "center", marginBottom: 20 }}>
+          <div style={{
+            width: 72, height: 72, borderRadius: "50%", margin: "0 auto",
+            background: COLORS.greenBg, display: "flex", alignItems: "center", justifyContent: "center",
+            fontSize: 36, border: "2px solid " + COLORS.green + "44",
+          }}>{sub.icon}</div>
+        </div>
+
+        <div style={{ textAlign: "center", marginBottom: 6 }}>
+          <div style={{
+            display: "inline-block", background: COLORS.greenBg, borderRadius: 6,
+            padding: "3px 10px", fontSize: 11, fontWeight: 700, color: COLORS.green,
+            letterSpacing: 1, textTransform: "uppercase", marginBottom: 10,
+          }}>高 CP 值 · 持續使用</div>
+        </div>
+        <div style={{ fontSize: 20, fontWeight: 700, color: COLORS.text, textAlign: "center", marginBottom: 6 }}>
+          {sub.name + " 訂閱管理"}
+        </div>
+        <div style={{ fontSize: 13, color: COLORS.textSec, textAlign: "center", marginBottom: 24, lineHeight: 1.6 }}>
+          <span>您的 {sub.name} 本月<span style={{ color: COLORS.green, fontWeight: 700 }}>{"使用 " + sub.count + " 次"}</span>，CP 值高，建議持續使用。若仍想停用，也可一鍵取消。</span>
+        </div>
+
+        <div style={{
+          background: COLORS.bg, borderRadius: 14, padding: "14px 18px", marginBottom: 20,
+          border: "1px solid " + COLORS.border,
+        }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={{ fontSize: 13, color: COLORS.textSec }}>本月使用次數</span>
+            <span style={{ fontSize: 22, fontWeight: 800, color: COLORS.green }}>{sub.count + " 次"}</span>
+          </div>
+          <div style={{ marginTop: 8, height: 4, borderRadius: 2, background: COLORS.cardAlt }}>
+            <div style={{ height: "100%", borderRadius: 2, background: COLORS.green, width: sub.usage + "%" }} />
+          </div>
+          <div style={{ fontSize: 11, color: COLORS.textDim, marginTop: 6 }}>
+            {perUse !== null ? ("每次平均成本僅 $" + perUse + "，使用頻率高、值得保留") : "使用頻率高、值得保留"}
+          </div>
+        </div>
+
+        <div style={{
+          background: COLORS.bg, borderRadius: 14, padding: "16px 18px", marginBottom: 24,
+          border: "1px solid " + COLORS.border, textAlign: "center",
+        }}>
+          <div style={{ fontSize: 11, color: COLORS.textDim, marginBottom: 6 }}>距離扣款剩餘</div>
+          <div style={{ display: "flex", alignItems: "baseline", justifyContent: "center", gap: 6, marginBottom: 6 }}>
+            <span style={{ fontSize: 44, fontWeight: 800, color: COLORS.green, fontFamily: "'DM Sans', monospace", lineHeight: 1 }}>
+              {sub.nextBill}
+            </span>
+            <span style={{ fontSize: 18, fontWeight: 600, color: COLORS.green }}>天</span>
+          </div>
+          <div style={{ fontSize: 12, color: COLORS.textSec }}>
+            {"扣款日：" + getBillDate(sub.nextBill)}
+          </div>
+        </div>
+
+        <button style={{
+          width: "100%", padding: "14px 0", borderRadius: 14, border: "none",
+          background: "linear-gradient(135deg, " + COLORS.green + ", #0b8a76)",
+          color: COLORS.white, fontSize: 15, fontWeight: 700, cursor: "pointer",
+          marginBottom: 10, boxShadow: "0 4px 20px " + COLORS.green + "44",
+        }} onClick={() => { openSubscriptionPage(sub); onClose(); }}>
+          幫我取消訂閱 →
+        </button>
+        <button style={{
+          width: "100%", padding: "12px 0", borderRadius: 14,
+          border: "1px solid " + COLORS.border, background: "transparent",
+          color: COLORS.textSec, fontSize: 13, fontWeight: 500, cursor: "pointer",
+        }} onClick={onClose}>
+          稍後提醒我
+        </button>
+        <div style={{ marginTop: 16, textAlign: "center", fontSize: 11, color: COLORS.textDim, lineHeight: 1.5 }}>
+          {"點擊「幫我取消」將跳轉至 App Store / Google Play 訂閱管理頁面"}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function YellowAlert({ sub, onClose }) {
+  const [step, setStep] = useState(0);
+  useEffect(() => { setTimeout(() => setStep(1), 50); }, []);
+  if (!sub) return null;
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, zIndex: 100,
+      background: step === 1 ? "rgba(0,0,0,0.75)" : "rgba(0,0,0,0)",
+      backdropFilter: step === 1 ? "blur(8px)" : "none",
+      transition: "all 0.4s ease",
+      display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center",
+      padding: 24,
+    }}>
+      <div style={{
+        width: "100%", maxWidth: 340, borderRadius: 24,
+        background: "linear-gradient(180deg, " + COLORS.yellow + "18 0%, " + COLORS.card + " 40%)",
+        border: "1px solid " + COLORS.yellow + "44",
+        padding: 28,
+        opacity: step === 1 ? 1 : 0,
+        transform: step === 1 ? "scale(1) translateY(0)" : "scale(0.92) translateY(20px)",
+        transition: "all 0.45s cubic-bezier(0.34,1.56,0.64,1)",
+        boxShadow: "0 24px 64px rgba(0,0,0,0.5), 0 0 0 1px " + COLORS.yellow + "22",
+      }}>
+        <div style={{ textAlign: "center", marginBottom: 20 }}>
+          <div style={{
+            width: 72, height: 72, borderRadius: "50%", margin: "0 auto",
+            background: COLORS.yellowBg, display: "flex", alignItems: "center", justifyContent: "center",
+            fontSize: 36, border: "2px solid " + COLORS.yellow + "44",
+          }}>🔄</div>
+        </div>
+
+        <div style={{ textAlign: "center", marginBottom: 6 }}>
+          <div style={{
+            display: "inline-block", background: COLORS.yellowBg, borderRadius: 6,
+            padding: "3px 10px", fontSize: 11, fontWeight: 700, color: COLORS.yellow,
+            letterSpacing: 1, textTransform: "uppercase", marginBottom: 10,
+          }}>重複訂閱偵測</div>
+        </div>
+        <div style={{ fontSize: 20, fontWeight: 700, color: COLORS.text, textAlign: "center", marginBottom: 6 }}>
+          {"是否取消 " + sub.name + "？"}
+        </div>
+        <div style={{ fontSize: 13, color: COLORS.textSec, textAlign: "center", marginBottom: 24, lineHeight: 1.6 }}>
+          AI 分析發現 <span style={{ color: COLORS.text, fontWeight: 600 }}>{sub.name}</span> 與 <span style={{ color: COLORS.text, fontWeight: 600 }}>{sub.duplicate || "其他服務"}</span> 功能高度重疊。取消後每月可省下 <span style={{ color: COLORS.green, fontWeight: 700 }}>{"$" + sub.cost + " 元"}</span>。
+        </div>
+
+        <div style={{
+          background: COLORS.bg, borderRadius: 14, padding: "14px 18px", marginBottom: 12,
+          border: "1px solid " + COLORS.border,
+        }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ textAlign: "center", flex: 1 }}>
+              <div style={{ fontSize: 18, marginBottom: 4 }}>{sub.icon}</div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: COLORS.text }}>{sub.name}</div>
+              <div style={{ fontSize: 11, color: COLORS.red, fontWeight: 600, marginTop: 2 }}>{"使用率 " + sub.usage + "%"}</div>
+            </div>
+            <div style={{ fontSize: 16, color: COLORS.textDim, padding: "0 8px" }}>VS</div>
+            <div style={{ textAlign: "center", flex: 1 }}>
+              <div style={{ fontSize: 18, marginBottom: 4 }}>🎵</div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: COLORS.text }}>{sub.duplicate || "其他服務"}</div>
+              <div style={{ fontSize: 11, color: COLORS.green, fontWeight: 600, marginTop: 2 }}>使用率 68%</div>
+            </div>
+          </div>
+        </div>
+
+        <div style={{
+          background: COLORS.greenBg, borderRadius: 10, padding: "10px 14px",
+          fontSize: 12, color: COLORS.green, marginBottom: 20, lineHeight: 1.5, textAlign: "center",
+        }}>
+          {"💡 建議保留 " + (sub.duplicate || "其他服務") + "，取消 " + sub.name + "，每年可節省 $" + (sub.cost * 12) + " 元"}
+        </div>
+
+        <button style={{
+          width: "100%", padding: "14px 0", borderRadius: 14, border: "none",
+          background: "linear-gradient(135deg, " + COLORS.yellow + ", #e6a817)",
+          color: "#1a1a2e", fontSize: 15, fontWeight: 700, cursor: "pointer",
+          marginBottom: 10, boxShadow: "0 4px 20px " + COLORS.yellow + "44",
+        }} onClick={() => { openSubscriptionPage(sub); onClose(); }}>
+          {"確認取消 " + sub.name + " →"}
+        </button>
+        <button style={{
+          width: "100%", padding: "12px 0", borderRadius: 14,
+          border: "1px solid " + COLORS.border, background: "transparent",
+          color: COLORS.textSec, fontSize: 13, fontWeight: 500, cursor: "pointer",
+        }} onClick={onClose}>
+          先保留，之後再決定
+        </button>
+        <div style={{ marginTop: 16, textAlign: "center", fontSize: 11, color: COLORS.textDim, lineHeight: 1.5 }}>
+          {"點擊「確認取消」將跳轉至 App Store / Google Play 訂閱管理頁面"}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SubscriptionMaster() {
+  const [tab, setTab] = useState(0);
+  const [alertSub, setAlertSub] = useState(null);
+  const [showAlert, setShowAlert] = useState(false);
+  const [yellowAlertSub, setYellowAlertSub] = useState(null);
+  const [showYellowAlert, setShowYellowAlert] = useState(false);
+  const [greenAlertSub, setGreenAlertSub] = useState(null);
+  const [showGreenAlert, setShowGreenAlert] = useState(false);
+
+  const tabs = [
+    { label: "儀表板", icon: "📊" },
+    { label: "健康檢查", icon: "🔍" },
+  ];
+
+  return (
+    <div style={{
+      maxWidth: 430, margin: "0 auto", minHeight: "100vh",
+      background: COLORS.bg, fontFamily: "'DM Sans', 'Noto Sans TC', sans-serif",
+      color: COLORS.text, position: "relative", overflow: "hidden",
+    }}>
+      <div style={{
+        position: "absolute", top: -100, left: "50%", transform: "translateX(-50%)",
+        width: 300, height: 300, borderRadius: "50%",
+        background: "radial-gradient(circle, " + COLORS.accent + "15 0%, transparent 70%)",
+        pointerEvents: "none",
+      }} />
+
+      <div style={{ position: "relative", zIndex: 1, paddingTop: 8, overflowY: "auto", height: "100vh", paddingBottom: 20 }}>
+        {tab === 0 && <Dashboard />}
+        {tab === 1 && <HealthCheck
+          setAlertSub={(s) => { setAlertSub(s); setShowAlert(true); }}
+          setYellowAlertSub={(s) => { setYellowAlertSub(s); setShowYellowAlert(true); }}
+          setGreenAlertSub={(s) => { setGreenAlertSub(s); setShowGreenAlert(true); }}
+        />}
+      </div>
+
+      <div style={{
+        position: "fixed", bottom: 0, left: "50%", transform: "translateX(-50%)",
+        width: "100%", maxWidth: 430,
+        background: COLORS.bg + "E8", backdropFilter: "blur(20px)",
+        borderTop: "1px solid " + COLORS.border,
+        display: "flex", justifyContent: "space-around", padding: "8px 16px 24px",
+        zIndex: 50,
+      }}>
+        {tabs.map((t, i) => (
+          <button key={i} onClick={() => setTab(i)} style={{
+            background: "none", border: "none", cursor: "pointer",
+            display: "flex", flexDirection: "column", alignItems: "center", gap: 4,
+            padding: "6px 16px", borderRadius: 12,
+            transition: "all 0.2s ease", position: "relative",
+          }}>
+            <span style={{
+              fontSize: 20,
+              filter: tab === i ? "none" : "grayscale(1) opacity(0.5)",
+              transition: "filter 0.2s ease",
+            }}>{t.icon}</span>
+            <span style={{
+              fontSize: 11, fontWeight: tab === i ? 700 : 400,
+              color: tab === i ? COLORS.accent : COLORS.textDim,
+              transition: "color 0.2s ease",
+            }}>{t.label}</span>
+            {tab === i && (
+              <div style={{
+                width: 4, height: 4, borderRadius: "50%", background: COLORS.accent,
+                marginTop: -2,
+              }} />
+            )}
+          </button>
+        ))}
+      </div>
+
+      {showAlert && <SmartAlert sub={alertSub} onClose={() => setShowAlert(false)} />}
+      {showYellowAlert && <YellowAlert sub={yellowAlertSub} onClose={() => setShowYellowAlert(false)} />}
+      {showGreenAlert && <GreenAlert sub={greenAlertSub} onClose={() => setShowGreenAlert(false)} />}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<SubscriptionMaster />);
+</script>
+</body>
+</html>
